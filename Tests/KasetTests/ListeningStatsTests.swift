@@ -54,7 +54,7 @@ struct ListeningStatsTests {
     }
 
     @Test("Plays survive a reload from disk")
-    func persistsToDisk() throws {
+    func persistsToDisk() {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("listening-stats-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -281,7 +281,7 @@ struct ArtistDetailView: View { // swiftlint:disable:this type_body_length
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-            .fontWeight(.semibold)
+                    .fontWeight(.semibold)
                 }
             }
 
