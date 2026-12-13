@@ -45,8 +45,8 @@ final class SearchViewUITests: KasetUITestCase {
 
         navigateToSearch()
 
-        let emptyStateText = app.staticTexts["Search for your favorite music"]
-        XCTAssertTrue(waitForElement(emptyStateText, timeout: 5), "Empty state text should be visible")
+        let browseHeader = app.staticTexts["Browse all"]
+        XCTAssertTrue(waitForElement(browseHeader, timeout: 5), "Browse all grid should be visible")
     }
 
     func testSearchSubmitTriggersSearch() {
