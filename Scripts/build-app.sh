@@ -1,0 +1,624 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+source "$ROOT/version.env"
+
+CONF=${1:-release}
+SIGNING_MODE=${KASET_SIGNING:-dev}
+PREBUILT_ASSETS_DIR=${KASET_PREBUILT_ASSETS_DIR:-}
+APP_NAME="Kaset"
+RELEASE_BUNDLE_ID="io.github.abdullah1kh.noir"
+if [[ "$(printf '%s' "$CONF" | tr '[:upper:]' '[:lower:]')" == "debug" ]]; then
+  BUNDLE_ID="${RELEASE_BUNDLE_ID}.debug"
+else
+  BUNDLE_ID="$RELEASE_BUNDLE_ID"
+fi
+DEVELOPMENT_LOCALIZATION="en"
+MIN_MACOS_VERSION="15.4"
+BUILD_DIR="$ROOT/.build/app"
+APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
+
+APP_INTENTS_PROTOCOLS="$ROOT/Scripts/app-intents-const-protocols.json"
+APP_INTENTS_SWIFT_FLAGS=(
+  -Xswiftc -emit-const-values
+  -Xswiftc -Xfrontend -Xswiftc -const-gather-protocols-file
+  -Xswiftc -Xfrontend -Xswiftc "$APP_INTENTS_PROTOCOLS"
+)
+APP_SHORTCUTS_CATALOG="$ROOT/Sources/Kaset/Resources/AppShortcuts.xcstrings"
+
+ARCH_LIST=( ${ARCHES:-} )
+if [[ ${#ARCH_LIST[@]} -eq 0 ]]; then
+  HOST_ARCH=$(uname -m)
+  case "$HOST_ARCH" in
+    arm64) ARCH_LIST=(arm64) ;;
+    x86_64) ARCH_LIST=(x86_64) ;;
+    *) ARCH_LIST=("$HOST_ARCH") ;;
+  esac
+fi
+
+
+build_config_dir_names() {
+  local conf_lower
+  local conf_title
+  conf_lower=$(printf '%s' "$CONF" | tr '[:upper:]' '[:lower:]')
+  conf_title="$(tr '[:lower:]' '[:upper:]' <<< "${conf_lower:0:1}")${conf_lower:1}"
+  printf '%s\n' "$conf_title" "$conf_lower" "$CONF" | awk 'NF && !seen[$0]++'
+}
+
+build_product_dir() {
+  local arch="$1"
+  local show_bin
+
+  show_bin=$(swift build --disable-sandbox -c "$CONF" --arch "$arch" --show-bin-path 2>/dev/null || true)
+  if [[ -n "$show_bin" && -d "$show_bin" ]]; then
+    echo "$show_bin"
+    return 0
+  fi
+
+  local dir_name
+  while IFS= read -r dir_name; do
+    if [[ -d ".build/out/Products/$dir_name" ]]; then
+      echo ".build/out/Products/$dir_name"
+      return 0
+    fi
+  done < <(build_config_dir_names)
+
+  case "$arch" in
+    arm64|x86_64)
+      if [[ -d ".build/${arch}-apple-macosx/$CONF" ]]; then
+        echo ".build/${arch}-apple-macosx/$CONF"
+        return 0
+      fi
+      ;;
+  esac
+
+  if [[ -d ".build/$CONF" ]]; then
+    echo ".build/$CONF"
+    return 0
+  fi
+
+  case "$arch" in
+    arm64|x86_64) echo ".build/${arch}-apple-macosx/$CONF" ;;
+    *) echo ".build/$CONF" ;;
+  esac
+}
+
+arch_staging_dir() {
+  local arch="$1"
+  echo "$BUILD_DIR/arch-products/$arch"
+}
+
+stage_arch_product() {
+  local name="$1"
+  local arch="$2"
+  local source_dir
+  local source_path
+  local dest_dir
+
+  source_dir=$(build_product_dir "$arch")
+  source_path="$source_dir/$name"
+  if [[ ! -f "$source_path" ]]; then
+    echo "ERROR: Missing ${name} build for ${arch} at ${source_path}" >&2
+    exit 1
+  fi
+
+  dest_dir=$(arch_staging_dir "$arch")
+  mkdir -p "$dest_dir"
+  cp "$source_path" "$dest_dir/$name"
+  chmod +x "$dest_dir/$name"
+}
+
+stage_app_intents_const_values() {
+  local arch="$1"
+  local dest_dir
+  local search_patterns=()
+  local dir_name
+  local file
+  local name
+  local source_names
+  local count=0
+
+  dest_dir="$(arch_staging_dir "$arch")/const-values"
+  rm -rf "$dest_dir"
+  mkdir -p "$dest_dir"
+
+  while IFS= read -r dir_name; do
+    search_patterns+=(-o -path "*/${dir_name}/${APP_NAME}-p.build/Objects-normal/${arch}/*.swiftconstvalues")
+    search_patterns+=(-o -path "*/${arch}-apple-macosx/${dir_name}/${APP_NAME}.build/*.swiftconstvalues")
+  done < <(build_config_dir_names)
+
+  source_names=" $(find "$ROOT/Sources/$APP_NAME" -name '*.swift' -exec basename {} .swift \; | tr '\n' ' ') "
+
+  while IFS= read -r file; do
+    name=$(basename "$file" .swiftconstvalues)
+    name="${name%.swift}"
+    case "$name" in
+      "$APP_NAME" | "$APP_NAME-primary") ;;
+      *) [[ "$source_names" == *" $name "* ]] || continue ;;
+    esac
+    cp "$file" "$dest_dir/"
+    count=$((count + 1))
+  done < <(find .build \( -false "${search_patterns[@]}" \) -type f 2>/dev/null)
+
+  if [[ $count -eq 0 ]]; then
+    echo "ERROR: No App Intents const values found for ${APP_NAME} (${arch})." >&2
+    echo "       swift build must run with: ${APP_INTENTS_SWIFT_FLAGS[*]}" >&2
+    exit 1
+  fi
+}
+
+generate_app_intents_metadata() {
+  local arch="${ARCH_LIST[0]}"
+  local work_dir="$BUILD_DIR/app-intents"
+  local const_dir
+  local swiftc_path
+  local toolchain_dir
+  local sdk_root
+  local xcode_build
+
+  if ! xcrun --find appintentsmetadataprocessor &>/dev/null; then
+    echo "ERROR: appintentsmetadataprocessor not found. Select a full Xcode with xcode-select." >&2
+    exit 1
+  fi
+
+  const_dir="$(arch_staging_dir "$arch")/const-values"
+  mkdir -p "$work_dir"
+  find "$const_dir" -name '*.swiftconstvalues' | LC_ALL=C sort > "$work_dir/const-values.list"
+  find "$ROOT/Sources/$APP_NAME" -name '*.swift' | LC_ALL=C sort > "$work_dir/sources.list"
+
+  swiftc_path=$(xcrun --find swiftc)
+  toolchain_dir=$(cd "$(dirname "$swiftc_path")/../.." && pwd)
+  sdk_root=$(xcrun --sdk macosx --show-sdk-path)
+  xcode_build=$(xcodebuild -version | awk '/Build version/ { print $3 }')
+
+  xcrun appintentsmetadataprocessor \
+    --toolchain-dir "$toolchain_dir" \
+    --module-name "$APP_NAME" \
+    --sdk-root "$sdk_root" \
+    --xcode-version "$xcode_build" \
+    --platform-family macOS \
+    --deployment-target "$MIN_MACOS_VERSION" \
+    --bundle-identifier "$BUNDLE_ID" \
+    --output "$APP_BUNDLE/Contents/Resources" \
+    --target-triple "${arch}-apple-macos${MIN_MACOS_VERSION}" \
+    --binary-file "$(build_product_path "$APP_NAME" "$arch")" \
+    --source-file-list "$work_dir/sources.list" \
+    --swift-const-vals-list "$work_dir/const-values.list" \
+    --stringsdata-file "$work_dir/ExtractedAppShortcutsMetadata.stringsdata" \
+    --compile-time-extraction \
+    --deployment-aware-processing \
+    --force
+
+  if [[ ! -f "$APP_BUNDLE/Contents/Resources/Metadata.appintents/extract.actionsdata" ]]; then
+    echo "ERROR: appintentsmetadataprocessor did not write Metadata.appintents." >&2
+    exit 1
+  fi
+
+  python3 - "$work_dir/ExtractedAppShortcutsMetadata.stringsdata" "$APP_SHORTCUTS_CATALOG" <<'PY'
+import json
+import pathlib
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    extracted = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    catalog = json.load(handle).get("strings", {})
+languages = {path.stem for path in pathlib.Path(sys.argv[2]).parent.glob("*.lproj")}
+
+shortcuts = {entry["key"]: entry["values"] for entry in extracted.get("tables", {}).get("AppShortcuts", [])}
+if not shortcuts:
+    sys.exit("ERROR: no App Shortcut phrases were extracted")
+
+placeholders = re.compile(r"\$\{[A-Za-z]+\}")
+errors = []
+for key, phrases in sorted(shortcuts.items()):
+    entry = catalog.get(key)
+    if entry is None:
+        errors.append(f"missing catalog entry: {key}")
+        continue
+    expected = set(placeholders.findall(key))
+    for language in sorted(languages - set(entry.get("localizations", {}))):
+        errors.append(f"{language}: no phrases for {key}")
+    for language, localization in sorted(entry.get("localizations", {}).items()):
+        values = localization.get("stringSet", {}).get("values", [])
+        if not values:
+            errors.append(f"{language}: no phrases for {key}")
+        for value in values:
+            if set(placeholders.findall(value)) != expected:
+                errors.append(f"{language}: placeholders differ from the key in {value!r}")
+    english = entry.get("localizations", {}).get("en", {}).get("stringSet", {}).get("values", [])
+    if english != phrases:
+        errors.append(f"en: phrases for {key} do not match the code: {phrases}")
+for key in sorted(set(catalog) - set(shortcuts)):
+    errors.append(f"stale catalog entry: {key}")
+
+if errors:
+    print("ERROR: AppShortcuts.xcstrings is out of sync with KasetShortcuts:", file=sys.stderr)
+    for error in errors:
+        print(f"  {error}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+  echo "   ✓ App Intents metadata written to Contents/Resources/Metadata.appintents"
+}
+
+build_product_path() {
+  local name="$1"
+  local arch="$2"
+  local dir
+  local staged
+
+  if [[ -n "$name" ]]; then
+    staged="$(arch_staging_dir "$arch")/$name"
+    if [[ -f "$staged" ]]; then
+      echo "$staged"
+      return 0
+    fi
+  fi
+
+  dir=$(build_product_dir "$arch")
+  if [[ -n "$name" ]]; then
+    echo "$dir/$name"
+  else
+    echo "$dir"
+  fi
+}
+
+verify_binary_arches() {
+  local binary="$1"; shift
+  local expected=("$@")
+  local actual
+  actual=$(lipo -archs "$binary")
+  for arch in "${expected[@]}"; do
+    if [[ "$actual" != *"$arch"* ]]; then
+      echo "ERROR: $binary missing arch $arch (have: ${actual})" >&2
+      exit 1
+    fi
+  done
+}
+
+compile_asset_catalog() {
+  local source_catalog="$1"
+  local output_dir="$2"
+  if [[ ! -d "$source_catalog" ]]; then
+    echo "ERROR: asset catalog not found: $source_catalog" >&2
+    return 1
+  fi
+  xcrun actool \
+    --compile "$output_dir" \
+    --platform macosx \
+    --minimum-deployment-target 15.4 \
+    "$source_catalog"
+}
+
+emit_bundle_localizations_plist() {
+  local resources_dir="$1"
+  local development_localization="$2"
+  local localization
+  local localization_dir
+  {
+    if [[ -n "$development_localization" ]]; then
+      printf '%s\n' "$development_localization"
+    fi
+    find "$resources_dir" -type d -name '*.lproj' -print | while IFS= read -r localization_dir; do
+      localization=$(basename "$localization_dir" .lproj)
+      [[ "$localization" == "Base" ]] && continue
+      printf '%s\n' "$localization"
+    done
+  } | LC_ALL=C sort -u | while IFS= read -r localization; do
+    [[ -z "$localization" ]] && continue
+    printf '        <string>%s</string>\n' "$localization"
+  done
+}
+
+install_binary() {
+  local name="$1"
+  local dest="$2"
+  local binaries=()
+  for arch in "${ARCH_LIST[@]}"; do
+    local src
+    src=$(build_product_path "$name" "$arch")
+    if [[ ! -f "$src" ]]; then
+      echo "ERROR: Missing ${name} build for ${arch} at ${src}" >&2
+      exit 1
+    fi
+    binaries+=("$src")
+  done
+  if [[ ${#ARCH_LIST[@]} -gt 1 ]]; then
+    lipo -create "${binaries[@]}" -output "$dest"
+  else
+    cp "${binaries[0]}" "$dest"
+  fi
+  chmod +x "$dest"
+  verify_binary_arches "$dest" "${ARCH_LIST[@]}"
+}
+
+verify_linked_sdk_version() {
+  local binary="$1"
+  local sdk_version="$2"
+  local recorded
+  recorded=$(xcrun vtool -show-build "$binary" | awk '$1 == "sdk" { print $2 }' | sort -u | paste -sd ' ' -)
+  if [[ "$recorded" != "$sdk_version" ]]; then
+    echo "ERROR: $binary recorded SDK '${recorded:-none}', expected '${sdk_version}'" >&2
+    exit 1
+  fi
+}
+
+echo "🔨 Building $APP_NAME ($CONF) for ${ARCH_LIST[*]}..."
+
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+
+SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
+SDK_LINKER_FLAGS=(
+  -Xlinker -platform_version
+  -Xlinker macos
+  -Xlinker "$MIN_MACOS_VERSION"
+  -Xlinker "$SDK_VERSION"
+)
+
+for ARCH in "${ARCH_LIST[@]}"; do
+  echo "  → Building for $ARCH (SDK $SDK_VERSION, minos $MIN_MACOS_VERSION)..."
+  if [[ "${KASET_PACKAGE_EXISTING:-0}" != "1" ]]; then
+    swift build --disable-sandbox -c "$CONF" --arch "$ARCH" --product "$APP_NAME" "${APP_INTENTS_SWIFT_FLAGS[@]}" "${SDK_LINKER_FLAGS[@]}"
+  fi
+  stage_arch_product "$APP_NAME" "$ARCH"
+  stage_app_intents_const_values "$ARCH"
+done
+
+echo "📦 Creating app bundle..."
+mkdir -p "$APP_BUNDLE/Contents/MacOS"
+mkdir -p "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/Frameworks"
+
+
+install_binary "$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+
+BUILD_TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+
+echo -n "APPL????" > "$APP_BUNDLE/Contents/PkgInfo"
+
+
+SDEF_PATH="$ROOT/Sources/Kaset/Resources/Kaset.sdef"
+if [[ -f "$SDEF_PATH" ]]; then
+  echo "📜 Copying AppleScript definition..."
+  cp "$SDEF_PATH" "$APP_BUNDLE/Contents/Resources/Kaset.sdef"
+fi
+
+
+echo "🎯 Extracting App Intents metadata..."
+generate_app_intents_metadata
+
+echo "  → Compiling App Shortcuts phrase catalog: $(basename "$APP_SHORTCUTS_CATALOG")"
+xcrun xcstringstool compile "$APP_SHORTCUTS_CATALOG" \
+  --output-directory "$APP_BUNDLE/Contents/Resources"
+
+
+APP_ASSET_CATALOG="$ROOT/Sources/Kaset/Resources/Assets.xcassets"
+cp "$ROOT/Branding/Noir.icns" "$APP_BUNDLE/Contents/Resources/Noir.icns"
+
+if [[ -n "$PREBUILT_ASSETS_DIR" ]]; then
+  cp "$PREBUILT_ASSETS_DIR/Assets.car" "$APP_BUNDLE/Contents/Resources/Assets.car"
+else
+  compile_asset_catalog "$APP_ASSET_CATALOG" "$APP_BUNDLE/Contents/Resources"
+fi
+
+test -f "$APP_BUNDLE/Contents/Resources/Assets.car"
+
+verify_linked_sdk_version "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$SDK_VERSION"
+
+
+FIRST_ARCH="${ARCH_LIST[0]}"
+PREFERRED_BUILD_DIR=$(build_product_dir "$FIRST_ARCH")
+SWIFTPM_BUNDLES=()
+shopt -s nullglob
+for bundle in "${PREFERRED_BUILD_DIR}/"*.bundle; do
+  bundle_name=$(basename "$bundle")
+  [[ "$bundle_name" == *Tests.bundle ]] && continue
+  SWIFTPM_BUNDLES+=("$bundle")
+done
+shopt -u nullglob
+
+if [[ ${#SWIFTPM_BUNDLES[@]} -gt 0 ]]; then
+  for bundle in "${SWIFTPM_BUNDLES[@]}"; do
+    bundle_name=$(basename "$bundle")
+    bundle_dest="$APP_BUNDLE/Contents/Resources/$bundle_name"
+    echo "  → Copying resource bundle: $bundle_name"
+    cp -R "$bundle" "$APP_BUNDLE/Contents/Resources/"
+    if [[ -d "$bundle_dest/Assets.xcassets" ]] && command -v actool &>/dev/null; then
+      echo "    ↳ Compiling bundle asset catalog"
+      compile_asset_catalog "$bundle_dest/Assets.xcassets" "$bundle_dest"
+    fi
+  done
+
+  SOURCE_LOCALIZATION_CATALOG="$ROOT/Sources/Kaset/Resources/Localizable.xcstrings"
+  if [[ -f "$SOURCE_LOCALIZATION_CATALOG" ]]; then
+    echo "  → Compiling app localization catalog: $(basename "$SOURCE_LOCALIZATION_CATALOG")"
+    xcrun xcstringstool compile "$SOURCE_LOCALIZATION_CATALOG" \
+      --output-directory "$APP_BUNDLE/Contents/Resources"
+  fi
+
+  for bundle in "${SWIFTPM_BUNDLES[@]}"; do
+    bundle_name=$(basename "$bundle")
+    bundle_dest="$APP_BUNDLE/Contents/Resources/$bundle_name"
+    LOCALIZATION_CATALOGS=()
+    if [[ "$bundle_name" == "${APP_NAME}_${APP_NAME}.bundle" && -f "$SOURCE_LOCALIZATION_CATALOG" ]]; then
+      LOCALIZATION_CATALOGS+=("$SOURCE_LOCALIZATION_CATALOG")
+    fi
+    shopt -s nullglob
+    LOCALIZATION_CATALOGS+=("$bundle"/*.xcstrings)
+    shopt -u nullglob
+
+    if [[ ${#LOCALIZATION_CATALOGS[@]} -eq 0 ]]; then
+      continue
+    fi
+
+    for xcstrings in "${LOCALIZATION_CATALOGS[@]}"; do
+      echo "  → Compiling bundle localization catalog: $(basename "$xcstrings")"
+      xcrun xcstringstool compile "$xcstrings" \
+        --output-directory "$bundle_dest"
+    done
+  done
+fi
+
+
+APP_LOCALIZATIONS_PLIST=$(emit_bundle_localizations_plist "$APP_BUNDLE/Contents/Resources" "$DEVELOPMENT_LOCALIZATION")
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>${DEVELOPMENT_LOCALIZATION}</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+${APP_LOCALIZATIONS_PLIST}
+    </array>
+    <key>CFBundleExecutable</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>Noir.icns</string>
+    <key>NSAccentColorName</key>
+    <string>AccentColor</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Noir</string>
+    <key>CFBundleDisplayName</key>
+    <string>Noir</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${MARKETING_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.music</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.4</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2025 Sertac Ozercan. All rights reserved.</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>LSUIElement</key>
+    <false/>
+
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.github.abdullah1kh.noir</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>kaset</string>
+            </array>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+        </dict>
+    </array>
+
+    <key>NSAppleScriptEnabled</key>
+    <true/>
+    <key>OSAScriptingDefinition</key>
+    <string>Kaset.sdef</string>
+
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Kaset processes its own music output through a built-in equalizer. This permission only covers Kaset's own playback — no other app's audio is captured.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Kaset taps its own audio output (not the screen) so the built-in equalizer can apply effects to your music. No screen content is recorded.</string>
+
+    <key>KasetBuildTimestamp</key>
+    <string>${BUILD_TIMESTAMP}</string>
+    <key>KasetGitCommit</key>
+    <string>${GIT_COMMIT}</string>
+</dict>
+</plist>
+PLIST
+
+
+xattr -cr "$APP_BUNDLE" 2>/dev/null || true
+find "$APP_BUNDLE" -name '._*' -delete 2>/dev/null || true
+
+
+if [[ "$SIGNING_MODE" == "unsigned" || "$SIGNING_MODE" == "none" ]]; then
+  echo "🔓 Skipping code signing."
+  echo ""
+  echo "✅ Build complete!"
+  echo "📍 App location: $APP_BUNDLE"
+  echo "   Version: ${MARKETING_VERSION} (${BUILD_NUMBER})"
+  echo "   Commit:  ${GIT_COMMIT}"
+  echo "   Arches:  ${ARCH_LIST[*]}"
+  echo "   Signing: unsigned"
+  echo ""
+  echo "To run: open $APP_BUNDLE"
+  echo "To install: cp -r $APP_BUNDLE /Applications/"
+  exit 0
+fi
+
+echo "🔏 Signing app..."
+case "$SIGNING_MODE" in
+  adhoc)
+    CODESIGN_ARGS=(--force --sign -)
+    ;;
+  dev|development)
+    if [[ -n "${APP_IDENTITY:-}" ]]; then
+      CODESIGN_ID="$APP_IDENTITY"
+    else
+      CODESIGN_ID=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}' || true)
+    fi
+    if [[ -z "$CODESIGN_ID" ]]; then
+      echo "WARN: No Apple Development certificate found. Falling back to ad-hoc signing."
+      CODESIGN_ARGS=(--force --sign -)
+    else
+      CODESIGN_ARGS=(--force --options runtime --sign "$CODESIGN_ID")
+    fi
+    ;;
+  developer-id|distribution|release)
+    if [[ -n "${APP_IDENTITY:-}" ]]; then
+      CODESIGN_ID="$APP_IDENTITY"
+    else
+      CODESIGN_ID=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.+)".*/\1/' || true)
+    fi
+    if [[ -z "$CODESIGN_ID" ]]; then
+      echo "ERROR: No Developer ID Application certificate found for release signing." >&2
+      exit 1
+    fi
+    CODESIGN_ARGS=(--force --timestamp --options runtime --sign "$CODESIGN_ID")
+    ;;
+  *)
+    echo "ERROR: Unknown KASET_SIGNING mode: $SIGNING_MODE" >&2
+    echo "Expected one of: adhoc, dev, developer-id, unsigned" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -f "$ROOT/Kaset.entitlements" ]]; then
+  ENTITLEMENTS="$ROOT/Kaset.entitlements"
+  if [[ "$BUNDLE_ID" != "$RELEASE_BUNDLE_ID" ]]; then
+    ENTITLEMENTS="$BUILD_DIR/Kaset.entitlements"
+    sed "s/${RELEASE_BUNDLE_ID//./\\.}-sp/${BUNDLE_ID}-sp/g" "$ROOT/Kaset.entitlements" > "$ENTITLEMENTS"
+  fi
+  codesign "${CODESIGN_ARGS[@]}" --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
+else
+  codesign "${CODESIGN_ARGS[@]}" "$APP_BUNDLE"
+fi
+
+echo ""
+echo "✅ Build complete!"
+echo "📍 App location: $APP_BUNDLE"
+echo "   Bundle:  ${BUNDLE_ID}"
+echo "   Version: ${MARKETING_VERSION} (${BUILD_NUMBER})"
+echo "   Commit:  ${GIT_COMMIT}"
+echo "   Arches:  ${ARCH_LIST[*]}"
+echo ""
+echo "To run: open $APP_BUNDLE"
+echo "To install: cp -r $APP_BUNDLE /Applications/"
