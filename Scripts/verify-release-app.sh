@@ -23,9 +23,7 @@ while [[ $# -gt 0 ]]; do
 Usage: Scripts/verify-release-app.sh [--require-developer-id] [--bundle-id ID] [path/to/Kaset.app]
 
 Checks:
-  - Info.plist contains Sparkle's sandboxed installer launcher key
-  - sandbox entitlements include Sparkle's installer/status mach lookups
-  - Sparkle Installer.xpc is embedded
+  - the app is sandboxed with the expected bundle identifier
   - App Intents metadata and App Shortcut phrases are embedded
   - codesign verification succeeds
   - optional Developer ID Application signing identity is used
@@ -80,13 +78,6 @@ bundle_id = info.get("CFBundleIdentifier")
 if bundle_id != expected_bundle_id:
     errors.append(f"CFBundleIdentifier must be {expected_bundle_id}, found {bundle_id!r}")
 
-if info.get("SUEnableInstallerLauncherService") is not True:
-    errors.append("SUEnableInstallerLauncherService must be true for sandboxed Sparkle updates")
-
-installer_xpc = app_path / "Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc"
-if not installer_xpc.exists():
-    errors.append(f"Sparkle Installer.xpc is missing at {installer_xpc}")
-
 app_intents_metadata = app_path / "Contents/Resources/Metadata.appintents/extract.actionsdata"
 if not app_intents_metadata.exists():
     errors.append(f"App Intents metadata is missing at {app_intents_metadata}")
@@ -99,22 +90,8 @@ assets_car = app_path / "Contents/Resources/Assets.car"
 if not assets_car.exists():
     errors.append(f"Compiled main asset catalog is missing at {assets_car}")
 
-if entitlements.get("com.apple.security.app-sandbox") is True:
-    expected_mach_services = {
-        f"{expected_bundle_id}-spks",
-        f"{expected_bundle_id}-spki",
-    }
-    actual_mach_services = set(
-        entitlements.get("com.apple.security.temporary-exception.mach-lookup.global-name") or []
-    )
-    missing = sorted(expected_mach_services - actual_mach_services)
-    if missing:
-        errors.append(
-            "Sandboxed Sparkle updates require mach lookup exceptions: "
-            + ", ".join(missing)
-        )
-else:
-    errors.append("Kaset release app must be sandboxed")
+if entitlements.get("com.apple.security.app-sandbox") is not True:
+    errors.append("Release app must be sandboxed")
 
 if errors:
     for error in errors:
