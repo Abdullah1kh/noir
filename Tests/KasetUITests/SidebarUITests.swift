@@ -8,13 +8,13 @@ final class SidebarUITests: KasetUITestCase {
         let searchItem = app.buttons[TestAccessibilityID.Sidebar.searchItem]
         let homeItem = app.buttons[TestAccessibilityID.Sidebar.homeItem]
         let exploreItem = app.buttons[TestAccessibilityID.Sidebar.exploreItem]
-        let likedMusicItem = app.buttons[TestAccessibilityID.Sidebar.likedMusicItem]
-        let playlistsItem = app.buttons[TestAccessibilityID.Sidebar.libraryItem]
+        let collectionItem = app.buttons[TestAccessibilityID.Sidebar.libraryItem]
+        let playlistsItem = app.buttons["sidebar.playlists"]
 
         XCTAssertTrue(searchItem.waitForExistence(timeout: 10), "Search item should exist")
         XCTAssertTrue(homeItem.exists, "Home item should exist")
         XCTAssertTrue(exploreItem.exists, "Explore item should exist")
-        XCTAssertTrue(likedMusicItem.exists, "Liked Music item should exist")
+        XCTAssertTrue(collectionItem.exists, "Collection item should exist")
         XCTAssertTrue(playlistsItem.exists, "Playlists item should exist")
     }
 
@@ -62,8 +62,8 @@ final class SidebarUITests: KasetUITestCase {
 
         navigateToLibrary()
 
-        let navigationTitle = app.staticTexts["Library"]
-        XCTAssertTrue(waitForElement(navigationTitle), "Library navigation title should be visible")
+        let navigationTitle = app.staticTexts["Collection"]
+        XCTAssertTrue(waitForElement(navigationTitle), "Collection navigation title should be visible")
     }
 
     func testNavigationPersistsAfterSwitching() {

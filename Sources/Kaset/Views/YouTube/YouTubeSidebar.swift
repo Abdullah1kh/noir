@@ -15,11 +15,6 @@ struct YouTubeSidebar: View {
                 }
             }
 
-            Section(String(localized: "Discover")) {
-                self.row(for: .explore)
-                self.row(for: .shorts)
-            }
-
             if self.hasPersonalAccount {
                 Section(String(localized: "Collection")) {
                     self.row(for: .likedVideos)
@@ -27,6 +22,11 @@ struct YouTubeSidebar: View {
                     self.row(for: .playlists)
                     self.row(for: .history)
                 }
+            }
+
+            Section(String(localized: "Discover")) {
+                self.row(for: .explore)
+                self.row(for: .shorts)
             }
         }
         .listStyle(.sidebar)

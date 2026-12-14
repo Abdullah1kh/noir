@@ -7,7 +7,7 @@ final class LibraryViewUITests: KasetUITestCase {
 
         navigateToLibrary()
 
-        let title = app.staticTexts["Library"]
+        let title = app.staticTexts["Collection"]
         XCTAssertTrue(waitForElement(title), "Library title should be visible")
     }
 
@@ -16,7 +16,7 @@ final class LibraryViewUITests: KasetUITestCase {
 
         navigateToLibrary()
 
-        let title = app.staticTexts["Library"]
+        let title = app.staticTexts["Collection"]
         XCTAssertTrue(waitForElement(title, timeout: 10))
     }
 
@@ -46,7 +46,7 @@ final class LibraryViewUITests: KasetUITestCase {
 
         navigateToLibrary()
 
-        let title = app.staticTexts["Library"]
+        let title = app.staticTexts["Collection"]
         XCTAssertTrue(waitForElement(title))
     }
 

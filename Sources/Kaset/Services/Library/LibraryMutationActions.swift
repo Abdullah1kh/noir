@@ -279,11 +279,12 @@ enum LibraryMutationActions {
         }
     }
 
+    @discardableResult
     static func addSongToPlaylist(
         _ song: Song,
         playlist: AddToPlaylistOption,
         client: any YTMusicClientProtocol
-    ) async {
+    ) async -> Bool {
         let boundaryGeneration = self.accountBoundaryGeneration
         do {
             try await self.runTrackedAccountBoundaryMutation {
@@ -296,11 +297,13 @@ enum LibraryMutationActions {
                 self.invalidateResponseCaches()
                 DiagnosticsLogger.api.info("Added song '\(song.title)' to playlist '\(playlist.title)'")
             }
+            return true
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            guard self.isAccountBoundaryCurrent(boundaryGeneration) else { return }
+            guard self.isAccountBoundaryCurrent(boundaryGeneration) else { return false }
             DiagnosticsLogger.api.error("Failed to add song to playlist: \(error.localizedDescription)")
+            return false
         }
     }
 

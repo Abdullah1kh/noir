@@ -43,12 +43,18 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @State var viewModel: LibraryViewModel
+    var destination: NavigationItem = .library
+    var selectCollectionItem: ((NavigationItem) -> Void)?
     @Environment(PlayerService.self) private var playerService
     @Environment(\.usesLegacyMacOS15UI) private var usesLegacyMacOS15UI
     @State private var networkMonitor = NetworkMonitor.shared
 
     @State private var navigationPath = NavigationPath()
-    @State private var selectedFilter: LibraryFilter = .all
+    @State private var collectionFilter: LibraryFilter = .all
+
+    private var selectedFilter: LibraryFilter {
+        self.destination == .playlists ? .playlists : self.collectionFilter
+    }
 
     private let libraryItemSize: CGFloat = 160
     private let libraryItemSpacing: CGFloat = 18
@@ -78,7 +84,18 @@ struct LibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .localizedNavigationTitle("Library")
+            .navigationTitle(self.destination.displayName)
+            .toolbar {
+                if self.destination == .playlists {
+                    ToolbarItem {
+                        Button {
+                            Task { await self.viewModel.refresh() }
+                        } label: {
+                            Label(String(localized: "Refresh Playlists"), systemImage: "arrow.clockwise")
+                        }
+                    }
+                }
+            }
             .swipeBackNavigationDestination(for: Playlist.self) { playlist in
                 if !self.usesLegacyMacOS15UI, #available(macOS 26.0, *) {
                     PlaylistDetailView(
@@ -134,6 +151,7 @@ struct LibraryView: View {
                 await self.viewModel.load()
             }
             await self.viewModel.reloadIfNeededOnActivation()
+            await self.viewModel.refreshIfStale()
         }
         .task(id: "\(self.navigationPath.count)-\(self.viewModel.activationReloadGeneration)") {
             guard self.navigationPath.isEmpty else { return }
@@ -142,14 +160,34 @@ struct LibraryView: View {
         .refreshable {
             await self.viewModel.refresh()
         }
-        .popsNavigationStackOnSidebarReselect(path: self.$navigationPath, for: .library)
+        .popsNavigationStackOnSidebarReselect(path: self.$navigationPath, for: self.destination)
         .navigationSwipeBack(path: self.$navigationPath)
     }
 
     private var contentView: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                self.filterChips
+                if self.destination == .library {
+                    if let selectCollectionItem {
+                        HStack(spacing: 12) {
+                            Button {
+                                selectCollectionItem(.likedMusic)
+                            } label: {
+                                Label(NavigationItem.likedMusic.displayName, systemImage: NavigationItem.likedMusic.icon)
+                            }
+                            .accessibilityIdentifier(AccessibilityID.Sidebar.likedMusicItem)
+
+                            Button {
+                                selectCollectionItem(.history)
+                            } label: {
+                                Label(NavigationItem.history.displayName, systemImage: NavigationItem.history.icon)
+                            }
+                            .accessibilityIdentifier(AccessibilityID.Sidebar.historyItem)
+                        }
+                    }
+
+                    self.filterChips
+                }
 
                 self.libraryGrid
             }
@@ -172,7 +210,7 @@ struct LibraryView: View {
 
         return Button {
             withAnimation(.easeInOut(duration: 0.2)) {
-                self.selectedFilter = filter
+                self.collectionFilter = filter
             }
         } label: {
             Text(filter.displayName)
@@ -302,6 +340,7 @@ struct LibraryView: View {
 
     private func playlistCard(_ playlist: Playlist) -> some View {
         Button {
+            self.viewModel.recordPlaylistOpened(playlist)
             self.navigationPath.append(playlist)
         } label: {
             VStack(alignment: .leading, spacing: 8) {

@@ -3,7 +3,7 @@ import SwiftUI
 struct Sidebar: View {
     private enum SidebarSelection: Hashable {
         case navigation(NavigationItem)
-        case pinned(SidebarPinnedItem)
+        case pinned(String)
     }
 
     @Binding var selection: NavigationItem?
@@ -11,24 +11,102 @@ struct Sidebar: View {
     let client: any YTMusicClientProtocol
     var onReselectNavigationItem: ((NavigationItem) -> Void)?
     var onReselectPinnedItem: ((SidebarPinnedItem) -> Void)?
+    var recentPlaylists: [Playlist] = []
+    var onOpenPlaylist: ((Playlist) -> Void)?
     var listenAgainItems: [SidebarPinnedItem] = []
     @Environment(AuthService.self) private var authService
     @Environment(PlayerService.self) private var playerService
     @Environment(SidebarPinnedItemsManager.self) private var sidebarPinnedItemsManager
     @Environment(PodcastsAvailabilityService.self) private var podcastsAvailability
     @State private var isCreatingPlaylist = false
-    @State private var isHoveringPlaylistsHeader = false
 
     var body: some View {
         List {
             Section {
-                self.navigationRow(.search)
-                    .accessibilityIdentifier(AccessibilityID.Sidebar.searchItem)
-
                 self.navigationRow(.home)
                     .accessibilityIdentifier(AccessibilityID.Sidebar.homeItem)
 
                 self.navigationRow(.myStats)
+
+                self.navigationRow(.search)
+                    .accessibilityIdentifier(AccessibilityID.Sidebar.searchItem)
+            }
+
+            Section {
+                self.navigationRow(.library)
+                    .accessibilityIdentifier(AccessibilityID.Sidebar.libraryItem)
+
+                self.navigationRow(.playlists)
+                    .accessibilityIdentifier("sidebar.playlists")
+
+                if self.hasPersonalAccount {
+                    ForEach(self.recentPlaylists) { playlist in
+                        let item = SidebarPinnedItem.from(playlist)
+                        if self.sidebarPinnedItemsManager.isPinned(item) {
+                            self.sidebarPinnedRow(item)
+                        } else {
+                            KasetSidebarRow(
+                                title: item.title,
+                                systemImage: item.systemImage,
+                                isSelected: self.currentSidebarSelection == .pinned(item.contentId)
+                            ) {
+                                self.selectPinnedItem(item)
+                            }
+                        }
+                    }
+
+                    if self.isCreatingPlaylist {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Button {
+                            self.presentCreatePlaylistDialog()
+                        } label: {
+                            Label(String(localized: "Create Playlist"), systemImage: "plus")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            let recentIDs = Set(self.recentPlaylists.map { SidebarPinnedItem.from($0).contentId })
+            let pinnedItems = self.sidebarPinnedItemsManager.items.filter { !recentIDs.contains($0.contentId) }
+            if self.hasPersonalAccount, !pinnedItems.isEmpty {
+                Section(String(localized: "Pinned")) {
+                    ForEach(pinnedItems) { item in
+                        self.sidebarPinnedRow(item)
+                    }
+                    .onMove { source, destination in
+                        let ids = self.sidebarPinnedItemsManager.items.map(\.contentId)
+                        let visible = pinnedItems.compactMap { ids.firstIndex(of: $0.contentId) }
+                        let fullSource = IndexSet(source.compactMap { visible.indices.contains($0) ? visible[$0] : nil })
+                        let fullDestination = visible.indices.contains(destination) ? visible[destination] : ids.count
+                        self.sidebarPinnedItemsManager.move(from: fullSource, to: fullDestination)
+                    }
+                }
+            }
+
+            if self.hasPersonalAccount, !self.listenAgainItems.isEmpty {
+                Section(String(localized: "Listen Again")) {
+                    ForEach(self.listenAgainItems) { item in
+                        KasetSidebarRow(
+                            title: item.title,
+                            systemImage: item.systemImage,
+                            isSelected: self.currentSidebarSelection == .pinned(item.contentId)
+                        ) {
+                            self.selectPinnedItem(item)
+                        }
+                        .contextMenu {
+                            if !self.sidebarPinnedItemsManager.isPinned(item) {
+                                Button {
+                                    self.sidebarPinnedItemsManager.add(item)
+                                } label: {
+                                    Label(String(localized: "Add to Sidebar"), systemImage: "pin")
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Section(String(localized: "Discover")) {
@@ -49,55 +127,6 @@ struct Sidebar: View {
                         .accessibilityIdentifier(AccessibilityID.Sidebar.podcastsItem)
                 }
             }
-
-            if self.hasPersonalAccount {
-                Section(String(localized: "Collection")) {
-                    self.navigationRow(.library)
-                        .accessibilityIdentifier(AccessibilityID.Sidebar.libraryItem)
-
-                    self.navigationRow(.likedMusic)
-                        .accessibilityIdentifier(AccessibilityID.Sidebar.likedMusicItem)
-
-                    self.navigationRow(.history)
-                        .accessibilityIdentifier(AccessibilityID.Sidebar.historyItem)
-                }
-            }
-
-            if self.hasPersonalAccount, !self.listenAgainItems.isEmpty {
-                Section(String(localized: "Listen Again")) {
-                    ForEach(self.listenAgainItems) { item in
-                        KasetSidebarRow(
-                            title: item.title,
-                            systemImage: item.systemImage,
-                            isSelected: self.currentSidebarSelection == .pinned(item)
-                        ) {
-                            self.selectPinnedItem(item)
-                        }
-                        .contextMenu {
-                            if !self.sidebarPinnedItemsManager.isPinned(item) {
-                                Button {
-                                    self.sidebarPinnedItemsManager.add(item)
-                                } label: {
-                                    Label(String(localized: "Add to Sidebar"), systemImage: "pin")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if self.hasPersonalAccount {
-                Section {
-                    ForEach(self.sidebarPinnedItemsManager.items) { item in
-                        self.sidebarPinnedRow(item)
-                    }
-                    .onMove { source, destination in
-                        self.sidebarPinnedItemsManager.move(from: source, to: destination)
-                    }
-                } header: {
-                    self.playlistsSectionHeader
-                }
-            }
         }
         .listStyle(.sidebar)
         .compatTranslucentSidebar()
@@ -115,7 +144,7 @@ struct Sidebar: View {
 
     private var currentSidebarSelection: SidebarSelection? {
         if let pinnedSelection {
-            return .pinned(pinnedSelection)
+            return .pinned(pinnedSelection.contentId)
         }
 
         if let selection {
@@ -148,7 +177,10 @@ struct Sidebar: View {
     }
 
     private func selectPinnedItem(_ item: SidebarPinnedItem) {
-        let newSelection = SidebarSelection.pinned(item)
+        if case let .playlist(playlist) = item.itemType {
+            self.onOpenPlaylist?(playlist)
+        }
+        let newSelection = SidebarSelection.pinned(item.contentId)
         if self.currentSidebarSelection == newSelection {
             self.onReselectPinnedItem?(item)
             HapticService.navigation()
@@ -157,37 +189,6 @@ struct Sidebar: View {
         self.selection = nil
         self.pinnedSelection = item
         HapticService.navigation()
-    }
-
-    private var playlistsSectionHeader: some View {
-        HStack {
-            Text(String(localized: "Playlists"))
-
-            Spacer()
-
-            if self.isCreatingPlaylist {
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(.trailing, 8)
-            } else {
-                Button {
-                    self.presentCreatePlaylistDialog()
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .opacity(self.isHoveringPlaylistsHeader ? 1 : 0)
-                .padding(.trailing, 8)
-                .help(String(localized: "Create Playlist"))
-                .accessibilityLabel(String(localized: "Create Playlist"))
-            }
-        }
-        .onHover { hovering in
-            withAnimation(AppAnimation.quick) {
-                self.isHoveringPlaylistsHeader = hovering
-            }
-        }
     }
 
     private func presentCreatePlaylistDialog() {
@@ -226,7 +227,7 @@ struct Sidebar: View {
         KasetSidebarRow(
             title: item.title,
             systemImage: item.systemImage,
-            isSelected: self.currentSidebarSelection == .pinned(item)
+            isSelected: self.currentSidebarSelection == .pinned(item.contentId)
         ) {
             self.selectPinnedItem(item)
         }

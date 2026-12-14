@@ -86,15 +86,18 @@ final class YouTubeHistoryViewModel {
     func loadMore() async {
         guard self.loadingState == .loaded, let continuation = self.continuation else { return }
 
+        let generation = self.loadGeneration
         self.loadingState = .loadingMore
         do {
             let feed = try await client.getPrivateFeedContinuation(continuation: continuation)
-            let existing = Set(self.videos.map(\.videoId))
-            self.videos.append(contentsOf: feed.videos.filter { !existing.contains($0.videoId) })
-            self.continuation = feed.continuation
+            guard self.loadGeneration == generation else { return }
+            var existing = Set(self.videos.map(\.videoId))
+            self.videos.append(contentsOf: feed.videos.filter { existing.insert($0.videoId).inserted })
+            self.continuation = feed.continuation == continuation ? nil : feed.continuation
             self.paginationTrigger += 1
             self.loadingState = .loaded
         } catch {
+            guard self.loadGeneration == generation else { return }
             if error is CancellationError {
                 self.loadingState = .loaded
                 return

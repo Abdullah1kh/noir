@@ -410,12 +410,13 @@ final class YTMusicClient: YTMusicClientProtocol {
     private func requestContinuation(
         _ token: String,
         ttl: TimeInterval? = APICache.TTL.home,
+        bypassCache: Bool = false,
         authPolicy: RequestAuthPolicy? = nil
     ) async throws -> [String: Any] {
         let body: [String: Any] = [
             "continuation": token,
         ]
-        return try await self.request("browse", body: body, ttl: ttl, authPolicy: authPolicy)
+        return try await self.request("browse", body: body, ttl: ttl, bypassCache: bypassCache, authPolicy: authPolicy)
     }
 
     private func requestContinuation(_ token: String, body additionalBody: [String: Any]) async throws -> [String: Any] {
@@ -653,30 +654,67 @@ final class YTMusicClient: YTMusicClientProtocol {
     }
 
     func getLibraryPlaylists() async throws -> [Playlist] {
-        self.logger.info("Fetching library playlists")
+        try await self.getLibraryPlaylists(forceRefresh: false)
+    }
 
-        let body: [String: Any] = [
-            "browseId": "FEmusic_liked_playlists",
-        ]
+    private func getLibraryPlaylists(forceRefresh: Bool) async throws -> [Playlist] {
+        let generation = self.continuationGeneration
+        let data = try await self.request(
+            "browse",
+            body: ["browseId": "FEmusic_liked_playlists"],
+            ttl: APICache.TTL.library,
+            bypassCache: forceRefresh
+        )
+        try Task.checkCancellation()
+        guard generation == self.continuationGeneration else { throw CancellationError() }
 
-        let data = try await request("browse", body: body, ttl: APICache.TTL.library)
-        let playlists = PlaylistParser.parseLibraryPlaylists(data)
-        self.logger.info("Parsed \(playlists.count) library playlists")
+        let firstPage = LibraryContentParser.libraryPlaylistPage(data, isContinuation: false)
+        var playlists = firstPage.playlists
+        var pending = firstPage.nextPages
+        var visited = Set<String>()
+        while !pending.isEmpty {
+            let cursor = pending.removeFirst()
+            guard visited.insert(cursor).inserted else { continue }
+            do {
+                let data = try await self.requestContinuation(
+                    cursor,
+                    ttl: APICache.TTL.library,
+                    bypassCache: forceRefresh,
+                    authPolicy: .required
+                )
+                try Task.checkCancellation()
+                guard generation == self.continuationGeneration else { throw CancellationError() }
+                let page = LibraryContentParser.libraryPlaylistPage(data, isContinuation: true)
+                playlists = PlaylistParser.mergedLibraryPlaylists(dedicated: playlists, fallback: page.playlists)
+                pending.append(contentsOf: page.nextPages)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard generation == self.continuationGeneration else { throw CancellationError() }
+                self.logger.warning("Couldn’t load more library playlists: \(error.localizedDescription)")
+                break
+            }
+        }
         return playlists
     }
 
     func getLibraryContent() async throws -> PlaylistParser.LibraryContent {
+        try await self.getLibraryContent(forceRefresh: false)
+    }
+
+    func getLibraryContent(forceRefresh: Bool) async throws -> PlaylistParser.LibraryContent {
         self.logger.info("Fetching library content")
         let accountScope = self.cacheScope(authenticated: true)
 
         let landingData = try await self.request(
             "browse",
             body: ["browseId": "FEmusic_library_landing"],
-            ttl: APICache.TTL.library
+            ttl: APICache.TTL.library,
+            bypassCache: forceRefresh
         )
 
         let landingContent = PlaylistParser.parseLibraryContent(landingData)
-        let playlists = try await self.fetchLibraryPlaylists(fallback: landingContent.playlists)
+        let playlists = try await self.fetchLibraryPlaylists(fallback: landingContent.playlists, forceRefresh: forceRefresh)
         let (albums, albumsSource) = try await self.fetchLibraryAlbums(fallback: landingContent.albums)
         let (artists, artistsSource) = try await self.fetchLibraryArtists(fallback: landingContent.artists)
         let uploadedSongsPlaylist = try await self.fetchUploadedSongsPlaylist()
@@ -698,14 +736,9 @@ final class YTMusicClient: YTMusicClientProtocol {
         return content
     }
 
-    private func fetchLibraryPlaylists(fallback fallbackPlaylists: [Playlist]) async throws -> [Playlist] {
+    private func fetchLibraryPlaylists(fallback fallbackPlaylists: [Playlist], forceRefresh: Bool) async throws -> [Playlist] {
         do {
-            let playlistsData = try await self.request(
-                "browse",
-                body: ["browseId": "FEmusic_liked_playlists"],
-                ttl: APICache.TTL.library
-            )
-            let dedicatedPlaylists = PlaylistParser.parseLibraryPlaylists(playlistsData)
+            let dedicatedPlaylists = try await self.getLibraryPlaylists(forceRefresh: forceRefresh)
 
             if dedicatedPlaylists.isEmpty {
                 if !fallbackPlaylists.isEmpty {
@@ -718,6 +751,8 @@ final class YTMusicClient: YTMusicClientProtocol {
                 dedicated: dedicatedPlaylists,
                 fallback: fallbackPlaylists
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             self.logger.warning("Library playlists endpoint failed, falling back to landing preview: \(error.localizedDescription)")
             return fallbackPlaylists

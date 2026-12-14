@@ -149,6 +149,7 @@ protocol YTMusicClientProtocol: Sendable {
     func getLibraryPlaylists() async throws -> [Playlist]
 
     func getLibraryContent() async throws -> PlaylistParser.LibraryContent
+    func getLibraryContent(forceRefresh: Bool) async throws -> PlaylistParser.LibraryContent
 
     func getLikedSongs() async throws -> LikedSongsResponse
 
@@ -219,6 +220,10 @@ protocol YTMusicClientProtocol: Sendable {
 }
 
 extension YTMusicClientProtocol {
+    func getLibraryContent(forceRefresh _: Bool) async throws -> PlaylistParser.LibraryContent {
+        try await self.getLibraryContent()
+    }
+
     func fetchAccountsList() async throws -> AccountsListResponse {
         try await self.fetchAccountsList(allowGuestMode: false)
     }

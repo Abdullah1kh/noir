@@ -281,6 +281,7 @@ class KasetUITestCase: XCTestCase {
     }
 
     func navigateToLikedMusic() {
+        self.navigateToLibrary()
         self.navigateToSidebarItem(TestAccessibilityID.Sidebar.likedMusicItem)
     }
 }

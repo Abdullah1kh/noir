@@ -99,6 +99,39 @@ enum LibraryContentParser {
         self.parseLibraryContent(data).playlists
     }
 
+    static func libraryPlaylistPage(
+        _ data: [String: Any], isContinuation: Bool
+    ) -> (playlists: [Playlist], nextPages: [String]) {
+        let renderers: [(data: [String: Any], itemsKey: String)] = if isContinuation {
+            ResponseTreeSearch.dictionaries(named: "gridContinuation", in: data).map { ($0, "items") }
+                + ResponseTreeSearch.dictionaries(named: "musicShelfContinuation", in: data).map { ($0, "contents") }
+                + ResponseTreeSearch.dictionaries(named: "appendContinuationItemsAction", in: data).map { ($0, "continuationItems") }
+        } else {
+            ResponseTreeSearch.dictionaries(named: "gridRenderer", in: data).map { ($0, "items") }
+                + ResponseTreeSearch.dictionaries(named: "musicShelfRenderer", in: data).map { ($0, "contents") }
+        }
+
+        var playlists: [Playlist] = []
+        var albums: [Album] = []
+        var artists: [Artist] = []
+        var shows: [PodcastShow] = []
+        var nextPages: [String] = []
+        for (renderer, itemsKey) in renderers {
+            guard let items = renderer[itemsKey] as? [[String: Any]] else { continue }
+            self.appendLibraryItems(
+                from: ["gridRenderer": ["items": items]],
+                playlists: &playlists,
+                albums: &albums,
+                artists: &artists,
+                podcastShows: &shows
+            )
+            if let cursor = self.nextPage(from: renderer, itemsKey: itemsKey) {
+                nextPages.append(cursor)
+            }
+        }
+        return (self.mergedLibraryPlaylists(dedicated: [], fallback: playlists), nextPages)
+    }
+
     static func parseLibraryAlbums(_ data: [String: Any]) -> [Album] {
         let pageAlbums = self.parseLibraryAlbumsPage(data).albums
         return self.mergedLibraryAlbums(

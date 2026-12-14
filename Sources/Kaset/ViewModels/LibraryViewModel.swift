@@ -214,7 +214,26 @@ final class LibraryMutationBroadcaster {
 final class LibraryViewModel {
     private(set) var loadingState: LoadingState = .idle
 
+    private var lastSuccessfulLoad: Date?
+    private var recentlyOpenedPlaylistIDs: [String] = []
+
     private(set) var playlists: [Playlist] = []
+
+    var recentPlaylists: [Playlist] {
+        let available = self.playlists.filter { !LikedMusicPlaylist.matches(id: $0.id) }
+        let opened = self.recentlyOpenedPlaylistIDs.compactMap { id in
+            available.first { LibraryContentIdentity.playlistKey(for: $0.id) == id }
+        }
+        return Array(PlaylistParser.mergedLibraryPlaylists(dedicated: opened, fallback: available).prefix(3))
+    }
+
+    func recordPlaylistOpened(_ playlist: Playlist) {
+        guard !LikedMusicPlaylist.matches(id: playlist.id) else { return }
+        let id = LibraryContentIdentity.playlistKey(for: playlist.id)
+        self.recentlyOpenedPlaylistIDs.removeAll { $0 == id }
+        self.recentlyOpenedPlaylistIDs.insert(id, at: 0)
+        self.recentlyOpenedPlaylistIDs = Array(self.recentlyOpenedPlaylistIDs.prefix(3))
+    }
 
     private(set) var albums: [Album] = []
 
@@ -311,9 +330,11 @@ final class LibraryViewModel {
         if shouldClearState {
             self.accountScopeGeneration &+= 1
             self.librarySnapshot = .empty
+            self.recentlyOpenedPlaylistIDs = []
             self.contentReconciler = LibraryContentReconciler()
         }
         self.libraryAccountScope = accountScope
+        self.lastSuccessfulLoad = nil
     }
 
     private func markLibraryStateChanged() {
@@ -353,7 +374,7 @@ final class LibraryViewModel {
         if self.needsReloadAfterCurrentLoad {
             self.needsReloadAfterCurrentLoad = false
             self.loadingState = self.hasLibrarySnapshot ? .loadingMore : .idle
-            await self.load()
+            await self.load(forceRefresh: true)
             return
         }
 
@@ -506,7 +527,7 @@ final class LibraryViewModel {
         self.librarySnapshot = snapshot
     }
 
-    func load() async {
+    func load(forceRefresh: Bool = false) async {
         guard self.loadingState != .loading else { return }
 
         if self.loadingState != .loadingMore {
@@ -516,7 +537,7 @@ final class LibraryViewModel {
         self.logger.info("Loading library content")
 
         do {
-            let content = try await client.getLibraryContent()
+            let content = try await client.getLibraryContent(forceRefresh: forceRefresh)
 
             if requestRevision != self.libraryStateRevision {
                 self.logger.debug("Discarding stale library load because local library state changed during the request")
@@ -525,6 +546,7 @@ final class LibraryViewModel {
             }
 
             self.applyLibraryContent(content)
+            self.lastSuccessfulLoad = .now
             self.loadingState = .loaded
             self.logger.info(
                 "Loaded \(content.playlists.count) playlists, \(content.albums.count) albums, \(content.artists.count) artists, and \(content.podcastShows.count) podcasts"
@@ -533,7 +555,7 @@ final class LibraryViewModel {
             if self.needsReloadAfterCurrentLoad {
                 self.needsReloadAfterCurrentLoad = false
                 self.loadingState = self.hasLibrarySnapshot ? .loadingMore : .idle
-                await self.load()
+                await self.load(forceRefresh: true)
             }
         } catch is CancellationError {
             self.logger.debug("Library load cancelled")
@@ -546,6 +568,13 @@ final class LibraryViewModel {
                 self.loadingState = .error(LoadingError(from: error))
             }
         }
+    }
+
+    func refreshIfStale() async {
+        guard self.loadingState == .loaded,
+              (self.lastSuccessfulLoad?.timeIntervalSinceNow ?? -.infinity) < -APICache.TTL.library
+        else { return }
+        await self.refresh()
     }
 
     func refresh() async {
@@ -563,6 +592,6 @@ final class LibraryViewModel {
             self.librarySnapshot = .empty
         }
 
-        await self.load()
+        await self.load(forceRefresh: true)
     }
 }

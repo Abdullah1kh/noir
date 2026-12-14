@@ -37,6 +37,7 @@ struct MainWindow: View { // swiftlint:disable:this type_body_length
     @Environment(SongLikeStatusManager.self) private var likeStatusManager
     @Environment(SidebarPinnedItemsManager.self) private var sidebarPinnedItemsManager
     @Environment(PodcastsAvailabilityService.self) private var podcastsAvailability
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.searchFocusTrigger) private var searchFocusTrigger
     @Environment(\.sidebarNavigationReselectGenerations) private var sidebarNavigationReselectGenerations
     @Environment(\.showCommandBar) private var showCommandBar
@@ -170,6 +171,10 @@ struct MainWindow: View { // swiftlint:disable:this type_body_length
                         self.likedMusicViewModel?.handleLikeStatusChange(event)
                     }
                 }
+            }
+            .onChange(of: self.scenePhase) { _, phase in
+                guard phase == .active, self.hasPersonalAccount, self.settings.appExperience.includesMusic else { return }
+                Task { await self.libraryViewModel?.refreshIfStale() }
             }
             .onChange(of: self.appIntentsLibrary, initial: true) { _, library in
                 guard let library else { return }
@@ -525,6 +530,8 @@ struct MainWindow: View { // swiftlint:disable:this type_body_length
                             guard !(self.pinnedNavigationPaths[item.contentId]?.isEmpty ?? true) else { return }
                             self.pinnedNavigationPaths[item.contentId] = NavigationPath()
                         },
+                        recentPlaylists: self.libraryViewModel?.recentPlaylists ?? [],
+                        onOpenPlaylist: { self.libraryViewModel?.recordPlaylistOpened($0) },
                         listenAgainItems: HomeSection.listenAgainItems(in: self.homeViewModel?.sections ?? [])
                     )
                 } else {
@@ -725,11 +732,16 @@ struct MainWindow: View { // swiftlint:disable:this type_body_length
                     )
                     .navigationSwipeBack(path: self.$likedMusicNavigationPath)
                 }
-            case .library:
+            case .library, .playlists:
                 if self.requiresSignIn(item) {
                     self.signInRequiredView(for: item)
                 } else if let vm = libraryViewModel {
-                    LibraryView(viewModel: vm)
+                    LibraryView(
+                        viewModel: vm,
+                        destination: item,
+                        selectCollectionItem: { self.navigationSelection = $0 }
+                    )
+                    .id(item)
                 }
             case .history:
                 if self.requiresSignIn(item) {
@@ -738,7 +750,7 @@ struct MainWindow: View { // swiftlint:disable:this type_body_length
                     HistoryView(viewModel: vm)
                 }
             case .myStats:
-                MyStatsView()
+                MyStatsView(accountHistory: self.youtubeStore.history)
             }
         }
         .environment(\.libraryViewModel, self.libraryViewModel)
@@ -1078,6 +1090,7 @@ enum NavigationItem: String, Hashable, CaseIterable, Identifiable {
     case podcasts = "Podcasts"
     case likedMusic = "Liked Music"
     case library = "Library"
+    case playlists = "Playlists"
     case history = "History"
     case myStats = "My Stats"
 
@@ -1104,7 +1117,9 @@ enum NavigationItem: String, Hashable, CaseIterable, Identifiable {
         case .likedMusic:
             String(localized: "Liked Music")
         case .library:
-            String(localized: "Library")
+            String(localized: "Collection")
+        case .playlists:
+            String(localized: "Playlists")
         case .history:
             String(localized: "History")
         case .myStats:
@@ -1132,6 +1147,8 @@ enum NavigationItem: String, Hashable, CaseIterable, Identifiable {
             "heart.fill"
         case .library:
             "square.stack.fill"
+        case .playlists:
+            "music.note.list"
         case .history:
             "clock.arrow.circlepath"
         case .myStats:
@@ -1143,7 +1160,7 @@ enum NavigationItem: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .home, .explore, .search, .charts, .moodsAndGenres, .newReleases, .podcasts, .myStats:
             false
-        case .likedMusic, .library, .history:
+        case .likedMusic, .library, .playlists, .history:
             true
         }
     }

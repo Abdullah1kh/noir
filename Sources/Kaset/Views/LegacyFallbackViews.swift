@@ -4,6 +4,7 @@ struct SimplePlaylistDetailView: View {
     let playlist: Playlist
     @State var viewModel: PlaylistDetailViewModel
     @Environment(PlayerService.self) private var playerService
+    @Environment(AuthService.self) private var authService
     @Environment(SongLikeStatusManager.self) private var likeStatusManager
 
     init(playlist: Playlist, viewModel: PlaylistDetailViewModel) {
@@ -65,6 +66,16 @@ struct SimplePlaylistDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 self.headerView(detail)
                 self.trackList(detail.tracks)
+
+                if self.viewModel.hasMore {
+                    Button(String(localized: "Load More Songs")) {
+                        Task { await self.viewModel.loadMore() }
+                    }
+                    .disabled(self.viewModel.loadingState == .loadingMore)
+                } else if self.authService.hasPersonalAccount, detail.supportsSongSuggestions {
+                    PlaylistSuggestionsSection(viewModel: self.viewModel, detail: detail)
+                        .padding(.top, 16)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 20)

@@ -20,6 +20,45 @@ struct PlaylistParserTests { // swiftlint:disable:this type_body_length
         #expect(playlists.count == 3)
     }
 
+    @Test("Read playlists and continuation cursors from account library pages")
+    func parsePaginatedLibraryPlaylists() {
+        let first = LibraryContentParser.libraryPlaylistPage([
+            "gridRenderer": [
+                "items": [[
+                    "musicTwoRowItemRenderer": [
+                        "title": ["runs": [["text": "First playlist"]]],
+                        "navigationEndpoint": ["browseEndpoint": ["browseId": "VLPLFIRST"]],
+                    ],
+                ]],
+                "continuations": [["nextContinuationData": ["continuation": "playlist-page-2"]]],
+            ],
+        ], isContinuation: false)
+        let next = LibraryContentParser.libraryPlaylistPage([
+            "onResponseReceivedActions": [[
+                "appendContinuationItemsAction": [
+                    "continuationItems": [
+                        [
+                            "musicTwoRowItemRenderer": [
+                                "title": ["runs": [["text": "Second playlist"]]],
+                                "navigationEndpoint": ["browseEndpoint": ["browseId": "VLPLSECOND"]],
+                            ],
+                        ],
+                        [
+                            "continuationItemRenderer": [
+                                "continuationEndpoint": ["continuationCommand": ["token": "playlist-page-3"]],
+                            ],
+                        ],
+                    ],
+                ],
+            ]],
+        ], isContinuation: true)
+
+        #expect(first.playlists.map(\.id) == ["VLPLFIRST"])
+        #expect(first.nextPages == ["playlist-page-2"])
+        #expect(next.playlists.map(\.id) == ["VLPLSECOND"])
+        #expect(next.nextPages == ["playlist-page-3"])
+    }
+
     @Test("Merge dedicated library playlists preserves order and appends landing-only items")
     func mergedLibraryPlaylistsPreservesDedicatedOrderAndLandingOnlyItems() {
         let createdPlaylist = Playlist(

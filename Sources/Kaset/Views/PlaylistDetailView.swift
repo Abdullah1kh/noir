@@ -132,6 +132,11 @@ struct PlaylistDetailView: View {
                     detail.tracks, isAlbum: detail.isAlbum, author: detail.author?.name,
                     fallbackAlbum: fallbackAlbum
                 )
+
+                if self.hasPersonalAccount, detail.supportsSongSuggestions, !self.viewModel.hasMore {
+                    PlaylistSuggestionsSection(viewModel: self.viewModel, detail: detail)
+                        .padding(.top, 32)
+                }
             }
             .padding(.vertical, 24)
             .detailScrollContentInset()
